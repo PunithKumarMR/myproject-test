@@ -1,0 +1,15 @@
+# Go build
+bin/
+*.exe
+*.out
+
+# IDE/editor stuff
+.vscode/
+.idea/
+*.swp
+
+# Environment and secrets
+.env
+
+# OS files
+.DS_Store
