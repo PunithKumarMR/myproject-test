@@ -1,98 +1,90 @@
 package main
 
 import (
-    "database/sql"
-    "fmt"
-    "log"
-    "os"
+	"context"
+	"fmt"
+	"log"
 
-    "github.com/joho/godotenv"
-    "github.com/spf13/viper"
-
-    _ "github.com/go-sql-driver/mysql"
+	"myproject/configloader"
+	"myproject/login"
 )
 
-type DBConfig struct {
-    Host string `mapstructure:"host"`
-    Port int    `mapstructure:"port"`
-    User string `mapstructure:"user"`
-    Pass string `mapstructure:"password"`
-    Name string `mapstructure:"name"`
-}
-
-func loadConfig() (*DBConfig, error) {
-    _ = godotenv.Load(".env")
-
-    viper.SetConfigName("config")
-    viper.SetConfigType("yaml")
-    viper.AddConfigPath("./config")
-
-    if err := viper.ReadInConfig(); err != nil {
-        return nil, fmt.Errorf("unable to read config: %w", err)
-    }
-
-    for _, key := range []string{"host", "port", "user", "password", "name"} {
-        val := viper.GetString("db." + key)
-        viper.Set("db."+key, os.ExpandEnv(val))
-    }
-
-    var cfg struct {
-        DB DBConfig `mapstructure:"db"`
-    }
-    if err := viper.Unmarshal(&cfg); err != nil {
-        return nil, fmt.Errorf("unable to decode config: %w", err)
-    }
-
-    return &cfg.DB, nil
-}
-
 func main() {
-    cfg, err := loadConfig()
-    if err != nil {
-        log.Fatalf("❌ Failed to load config: %v", err)
-    }
+	// 1️⃣ Initialize database manager dynamically from config
+	dbm, err := configloader.InitializeFromConfig("config/config.yml")
+	if err != nil {
+		log.Fatalf("Failed to initialize DB: %v", err)
+	}
+	defer dbm.Close()
 
-    fmt.Println("✅ Loaded DB Config:")
-    fmt.Printf(" Host=%s\n Port=%d\n User=%s\n DB=%s\n", cfg.Host, cfg.Port, cfg.User, cfg.Name)
+	// 2️⃣ Fetch nodes
+	nodes, err := dbm.FetchNodeDetails(context.Background())
+	if err != nil {
+		log.Fatalf("Failed to fetch nodes: %v", err)
+	}
+	log.Printf("Fetched %d nodes", len(nodes))
 
-    dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s", cfg.User, cfg.Pass, cfg.Host, cfg.Port, cfg.Name)
-    db, err := sql.Open("mysql", dsn)
-    if err != nil {
-        log.Fatalf("❌ Failed to connect to DB: %v", err)
-    }
-    defer db.Close()
+	// 3️⃣ Hardcode the target node IP
+	targetIP := "10.106.149.204"
 
-    // Attempt a query directly instead of Ping
-    rows, err := db.Query("SELECT * FROM tbl_Live_HealthCheck_Transaction LIMIT 1")
-    if err != nil {
-        log.Fatalf("❌ Query failed (connection or auth issue): %v", err)
-    }
-    defer rows.Close()
+	// Find the node object for the target IP
+	var targetNode *configloader.Node
+	for _, n := range nodes {
+		if n.IPAddress == targetIP {
+			targetNode = &n
+			break
+		}
+	}
 
-    columns, _ := rows.Columns()
-    if !rows.Next() {
-        fmt.Println("ℹ️ No rows found in tbl_Live_HealthCheck_Transaction")
-        return
-    }
+	if targetNode == nil {
+		log.Fatalf("Target node %s not found in DB", targetIP)
+	}
 
-    values := make([]interface{}, len(columns))
-    valuePtrs := make([]interface{}, len(columns))
-    for i := range values {
-        valuePtrs[i] = &values[i]
-    }
-    if err := rows.Scan(valuePtrs...); err != nil {
-        log.Fatalf("❌ Row scan failed: %v", err)
-    }
+	// 4️⃣ Fetch end-node users
+	users, err := dbm.FetchEndNodeUsers(context.Background())
+	if err != nil {
+		log.Fatalf("Failed to fetch end-node users: %v", err)
+	}
 
-    rowData := make(map[string]interface{})
-    for i, col := range columns {
-        val := values[i]
-        if b, ok := val.([]byte); ok {
-            rowData[col] = string(b)
-        } else {
-            rowData[col] = val
-        }
-    }
-    fmt.Println("📊 Sample row:", rowData)
+	// Use specific user "nmcotbh"
+	var endUser string
+	var endPass string
+	for _, u := range users {
+		if u.User == "nmcotbh" {
+			endUser = u.User
+			endPass = u.Passwd
+			break
+		}
+	}
+
+	if endUser == "" {
+		log.Fatalf("End-node user 'nmcotbh' not found")
+	}
+
+	// 5️⃣ Prepare login config from DB configloader
+	loginCfg := login.NewLoginConfigFromConfigLoader(
+		login.ProxyConfig{
+			IP:       dbm.Config.Login.Proxy.IP,
+			User:     dbm.Config.Login.Proxy.User,
+			Password: dbm.Config.Login.Proxy.Password,
+			Port:     dbm.Config.Login.Proxy.Port,
+		},
+		login.EndNodeConfig{
+			Port:          dbm.Config.Login.EndNode.Port,
+			ProxyIP:       dbm.Config.Login.EndNode.ProxyIP,
+			LoginTemplate: dbm.Config.Login.EndNode.LoginTemplate,
+		},
+		targetNode.IPAddress,
+		endUser,
+		endPass,
+	)
+
+	// 6️⃣ Execute hostname command on end-node via proxy
+	output, err := login.ExecuteCommandOnEndnode(loginCfg, "hostname")
+	if err != nil {
+		log.Fatalf("Failed to execute command on endnode: %v", err)
+	}
+
+	fmt.Printf("Hostname of target node %s: %s\n", targetIP, string(output))
 }
 

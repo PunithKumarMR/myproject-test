@@ -13,3 +13,7 @@ bin/
 
 # OS files
 .DS_Store
+
+
+#zip
+*.tar.gz

@@ -1,0 +1,45 @@
+# Database Configuration
+db:
+  host: ${DB_HOST}
+  port: ${DB_PORT}
+  user: ${DB_USER}
+  password: ${DB_PASS}
+  name: ${DB_NAME}
+
+# Queries
+queries:
+  fetch_nodes: >
+    SELECT id,
+           neid,
+           COALESCE(host_name, '') AS host_name,
+           COALESCE(ip_address, '') AS ip_address,
+           COALESCE(circle_code, '') AS circle_code,
+           COALESCE(zabbix_host_name, '') AS zabbix_host_name,
+           COALESCE(last_updated, NOW()) AS last_updated,
+           COALESCE(status, 'Active') AS status,
+           COALESCE(automation, 'Enable') AS automation,
+           COALESCE(ip_type, 'IPv4') AS ip_type
+    FROM tbl_autodiscovery_HealthCheck_IBM
+    WHERE status = 'Active'
+      AND automation = 'Enable'
+      AND ip_type = 'IPv4'
+      AND ip_address IS NOT NULL;
+  fetch_niam_users: >
+    SELECT user, passwd
+    FROM mito_inventory.niam_users
+    WHERE login_status = 'Yes';
+
+# Login Module Configuration
+login:
+  # Proxy Configuration
+  proxy:
+    ip: ${PROXY_HOST}       # e.g. 150.236.16.69
+    user: ${PROXY_USER}     # e.g. mitorunner
+    password: ${PROXY_PASS} # proxy password
+    port: 22                # SSH default port
+  # End Node Configuration
+  endnode:
+    port: ${ENDNODE_PORT}            # e.g. 8022
+    proxy_ip: ${ENDNODE_PROXY}       # e.g. 10.55.170.31
+    login_template: "ssh -p {{.Port}} {{.User}}@{{.ProxyIP}}@{{.EndNodeIP}}"
+    # Usage: fills in Port, User, ProxyIP, EndNodeIP dynamically
